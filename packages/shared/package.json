@@ -1,0 +1,21 @@
+{
+  "name": "@ai-sketch/shared",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./blend-modes": "./src/blendModes.ts",
+    "./brush-data": "./src/brushPresetData.ts",
+    "./document-package": "./src/documentPackage.ts",
+    "./gateway": "./src/gateway.ts",
+    "./ports": "./src/ports.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "zod": "^4.1.12"
+  }
+}

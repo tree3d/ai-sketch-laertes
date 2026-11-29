@@ -1,0 +1,753 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Dry brush contact shader check</title>
+    <style>
+      body {
+        background: #20211c;
+        color: #f8f8f2;
+        font: 14px system-ui;
+        margin: 24px;
+      }
+      canvas {
+        background: #ece6dd;
+        width: 512px;
+        height: auto;
+        display: block;
+      }
+      .row {
+        display: grid;
+        grid-template-columns: 140px 512px;
+        gap: 12px;
+        margin: 12px 0;
+        align-items: center;
+      }
+      pre {
+        white-space: pre-wrap;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>Dry brush contact shader</h1>
+    <p>Physical dry-material contact and pigment transfer. Synthetic strokes only.</p>
+    <div id="comparisons"></div>
+    <pre id="result">running</pre>
+    <script type="module">
+      import { DEFAULT_BRUSH_PRESETS } from '@ai-sketch/brushes';
+      import { GpuBrushStrokeRenderer } from '/src/gpuBrushStroke.ts';
+      import { usesPhysicalDry } from '/src/dryBrushPhysics.ts';
+      const params = new URLSearchParams(location.search);
+      const errors = [];
+      window.addEventListener('error', (e) => errors.push(e.message));
+      window.addEventListener('unhandledrejection', (e) => errors.push(String(e.reason)));
+      const gpu = document.createElement('canvas');
+      const layer = document.createElement('canvas');
+      function canvas(width, height) {
+        const c = document.createElement('canvas');
+        c.width = width;
+        c.height = height;
+        return c;
+      }
+      function preset(name) {
+        const source = DEFAULT_BRUSH_PRESETS.find((p) => p.name === name);
+        return { ...source, taper: { start: 0, end: 0, pressureTaper: false } };
+      }
+      function dabs(width, height, pressure = 0.75, step = 8) {
+        const out = [];
+        for (let x = 48, i = 0; x <= width - 48; x += step, i++)
+          out.push({
+            x,
+            y: height / 2 + height * 0.09 * Math.sin(i * 0.18),
+            pressure,
+            tiltX: 0,
+            tiltY: 0,
+            twist: 0,
+            altitude: Math.PI / 2,
+            azimuth: 0,
+            time: i * 8,
+          });
+        return out;
+      }
+      function turningDabs() {
+        const anchors = [
+          [130, 140],
+          [620, 160],
+          [770, 310],
+          [710, 460],
+          [520, 530],
+          [400, 650],
+          [550, 750],
+        ];
+        const points = [];
+        let time = 0;
+        for (let n = 0; n < anchors.length - 1; n++) {
+          const a = anchors[n],
+            b = anchors[n + 1];
+          const count = Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / 16);
+          for (let j = 0; j < count; j++)
+            points.push({
+              ...dabs(128, 128)[0],
+              x: a[0] + ((b[0] - a[0]) * j) / count,
+              y: a[1] + ((b[1] - a[1]) * j) / count,
+              time: (time += 8),
+            });
+        }
+        const end = anchors.at(-1);
+        points.push({ ...points.at(-1), x: end[0], y: end[1], time: time + 8 });
+        return points;
+      }
+      function changedChannels(a, b) {
+        let changed = 0;
+        for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) changed++;
+        return changed;
+      }
+      function render(
+        Renderer,
+        p,
+        size,
+        points,
+        width = 512,
+        height = 144,
+        selection,
+        mode = 'brush',
+        chunkSize = points.length,
+        coloredSource = false,
+        randomSeed = 0.37,
+      ) {
+        const target = gpu;
+        if (target.width !== width) target.width = width;
+        if (target.height !== height) target.height = height;
+        if (layer.width !== width) layer.width = width;
+        if (layer.height !== height) layer.height = height;
+        layer.getContext('2d').clearRect(0, 0, width, height);
+        if (coloredSource) {
+          const ctx = layer.getContext('2d');
+          ctx.fillStyle = '#d65035';
+          ctx.fillRect(0, 0, width / 2, height);
+          ctx.fillStyle = '#306db0';
+          ctx.fillRect(width / 2, 0, width / 2, height);
+        }
+        const start = performance.now();
+        const random = Math.random;
+        let renderer;
+        try {
+          Math.random = () => randomSeed;
+          renderer = Renderer.tryCreate(target, p, size, '#302a22', mode, layer, 0.8, selection);
+        } finally {
+          Math.random = random;
+        }
+        if (!renderer) throw new Error(`GPU unavailable for ${p.name}`);
+        const gl = target.getContext('webgl2');
+        gl.finish();
+        const ready = performance.now();
+        for (let i = 0; i < points.length; i += chunkSize)
+          renderer.paint(points.slice(i, i + chunkSize), i + chunkSize >= points.length);
+        gl.finish();
+        gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
+        const end = performance.now();
+        const output = canvas(width, height);
+        output.getContext('2d').drawImage(target, 0, 0);
+        const pixels = output.getContext('2d').getImageData(0, 0, width, height).data;
+        let total = 0,
+          nonzero = 0,
+          opaque = 0;
+        for (let i = 3; i < pixels.length; i += 4) {
+          total += pixels[i];
+          if (pixels[i]) nonzero++;
+          if (pixels[i] > 240) opaque++;
+        }
+        const debug = gl.getExtension('WEBGL_debug_renderer_info');
+        const device = debug
+          ? gl.getParameter(debug.UNMASKED_RENDERER_WEBGL)
+          : gl.getParameter(gl.RENDERER);
+        const physical = renderer.physicalDry === true;
+        const error = gl.getError();
+        const bounds = renderer.lastDirty;
+        renderer.dispose();
+        if (error) throw new Error(`GL error ${error} for ${p.name}`);
+        return {
+          output,
+          pixels,
+          total,
+          nonzero,
+          opaque,
+          paintMs: end - ready,
+          setupMs: ready - start,
+          device,
+          physical,
+          bounds,
+        };
+      }
+      const checks = [];
+      try {
+        const names = [
+          'HB Pencil',
+          '6B Pencil',
+          'Charcoal Stick',
+          'Bristle',
+          'Acrylic Textured',
+          'Dry Ink',
+          'Alcohol Marker',
+          'Studio Pen',
+          'Soft Air',
+        ];
+        for (const name of names) {
+          const p = preset(name),
+            points = dabs(512, 144);
+          const current = render(GpuBrushStrokeRenderer, p, 112, points);
+          if (!current.physical || current.nonzero < 100)
+            throw new Error(`${name}: physical shader produced no stroke`);
+          const row = document.createElement('div');
+          row.className = 'row';
+          row.append(name);
+          row.append(current.output);
+          document.querySelector('#comparisons').append(row);
+          checks.push({ name, coverage: current.nonzero, paintMs: current.paintMs });
+        }
+        // Every built-in dry material, including deliberate scattered/shape tips.
+        for (const source of DEFAULT_BRUSH_PRESETS.filter(usesPhysicalDry)) {
+          const result = render(
+            GpuBrushStrokeRenderer,
+            preset(source.name),
+            48,
+            dabs(256, 128),
+            256,
+            128,
+          );
+          if (!result.physical || !result.nonzero)
+            throw new Error(`${source.name}: empty dry result`);
+        }
+        const low = render(GpuBrushStrokeRenderer, preset('HB Pencil'), 100, dabs(512, 144, 0.2));
+        const high = render(GpuBrushStrokeRenderer, preset('HB Pencil'), 100, dabs(512, 144, 0.9));
+        if (high.total <= low.total * 1.25)
+          throw new Error('Pressure does not increase graphite transfer');
+        // Fresh strokes deposit fresh grit, rather than reusing a canvas-wide noise mask.
+        const grainVariation = [];
+        const coveragePoints = Array.from({ length: 17 }, (_, i) => ({
+          ...dabs(128, 128)[0],
+          x: -640 + i * 112,
+          y: 256,
+          time: i * 16,
+        }));
+        for (const name of ['Charcoal Stick', 'HB Pencil']) {
+          const p = { ...preset(name), dynamics: {}, flow: 0.2 };
+          const paintGrain = (seed, chunk = coveragePoints.length) =>
+            render(
+              GpuBrushStrokeRenderer,
+              p,
+              1200,
+              coveragePoints,
+              512,
+              512,
+              undefined,
+              'brush',
+              chunk,
+              false,
+              seed,
+            );
+          const a = paintGrain(0.19),
+            b = paintGrain(0.73),
+            replay = paintGrain(0.19, 1);
+          if (changedChannels(a.pixels, replay.pixels))
+            throw new Error(`${name}: grain changes across drawing frames`);
+          let changed = 0,
+            squareDifference = 0,
+            sumA = 0,
+            sumB = 0;
+          for (let y = 64; y < 448; y++)
+            for (let x = 64; x < 448; x++) {
+              const index = (y * 512 + x) * 4 + 3;
+              const av = a.pixels[index],
+                bv = b.pixels[index];
+              if (av !== bv) changed++;
+              squareDifference += (av - bv) ** 2;
+              sumA += av;
+              sumB += bv;
+            }
+          const count = 384 * 384;
+          const rms = Math.sqrt(squareDifference / count),
+            changedFraction = changed / count;
+          const meanShift = Math.abs(sumA - sumB) / Math.max(sumA, sumB);
+          if (changedFraction < 0.4 || rms < 4 || meanShift > 0.12)
+            throw new Error(
+              `${name}: fixed grain or excessive stroke variation (${changedFraction}, ${rms}, ${meanShift})`,
+            );
+          grainVariation.push({ name, changedFraction, rms, meanShift, frameChanges: 0 });
+          for (const [label, result] of [
+            ['pass A', a],
+            ['pass B', b],
+          ]) {
+            const row = document.createElement('div');
+            row.className = 'row';
+            row.append(`${name} grain ${label}`, result.output);
+            document.querySelector('#comparisons').append(row);
+          }
+        }
+        const mask = canvas(256, 128),
+          ctx = mask.getContext('2d');
+        ctx.fillRect(64, 0, 64, 128);
+        ctx.fillRect(160, 0, 64, 128);
+        const selected = render(
+          GpuBrushStrokeRenderer,
+          preset('Charcoal Stick'),
+          100,
+          dabs(256, 128),
+          256,
+          128,
+          mask,
+        );
+        let leaked = 0;
+        for (let y = 0; y < 128; y++)
+          for (let x = 0; x < 256; x++)
+            if (
+              !((x >= 64 && x < 128) || (x >= 160 && x < 224)) &&
+              selected.pixels[(y * 256 + x) * 4 + 3]
+            )
+              leaked++;
+        if (leaked) throw new Error(`Selection leak: ${leaked}`);
+        const fine = render(
+          GpuBrushStrokeRenderer,
+          preset('Technical Pen'),
+          100,
+          dabs(512, 144, 0.75, 4).map((point) => ({ ...point, y: 72 })),
+        );
+        const coarse = render(
+          GpuBrushStrokeRenderer,
+          preset('Technical Pen'),
+          100,
+          dabs(512, 144, 0.75, 16).map((point) => ({ ...point, y: 72 })),
+        );
+        if (!fine.nonzero || !coarse.nonzero) throw new Error('Continuous contact failed');
+        const densityDelta = Math.abs(fine.total - coarse.total) / fine.total;
+        if (densityDelta > 0.03) throw new Error(`Sample-dependent density: ${densityDelta}`);
+        for (let x = 80; x < 430; x++) {
+          if (coarse.pixels[(72 * 512 + x) * 4 + 3] < 200)
+            throw new Error(`Gap in continuous ink contact at ${x}`);
+        }
+        const batched = render(
+          GpuBrushStrokeRenderer,
+          preset('Technical Pen'),
+          100,
+          dabs(512, 144),
+          512,
+          144,
+          undefined,
+          'brush',
+          7,
+        );
+        for (const point of dabs(512, 144).filter((point) => point.x > 80 && point.x < 430)) {
+          if (batched.pixels[(Math.floor(point.y) * 512 + Math.floor(point.x)) * 4 + 3] < 200)
+            throw new Error(`Gap at frame/batch join ${point.x}`);
+        }
+        // Tight turns must not create dark wedges or depend on frames.
+        const turns = turningDabs();
+        const turnOutputs = [1, 7, turns.length].map((chunk) =>
+          render(
+            GpuBrushStrokeRenderer,
+            preset('Technical Pen'),
+            190,
+            turns,
+            960,
+            960,
+            undefined,
+            'brush',
+            chunk,
+          ),
+        );
+        const turnBatchChanges = turnOutputs.map((result) =>
+          changedChannels(result.pixels, turnOutputs[0].pixels),
+        );
+        if (turnBatchChanges.some(Boolean)) throw new Error('Turning ink depends on frame batches');
+        let turnMin = 255,
+          turnMax = 0;
+        for (const point of turns) {
+          const alpha =
+            turnOutputs[0].pixels[(Math.floor(point.y) * 960 + Math.floor(point.x)) * 4 + 3];
+          turnMin = Math.min(turnMin, alpha);
+          turnMax = Math.max(turnMax, alpha);
+        }
+        // Integrated travel feathers the ends; the centerline must remain connected.
+        if (turnMin < 200) throw new Error(`Gap in ink coverage at turns: ${turnMin}–${turnMax}`);
+        const endings = [];
+        for (const name of ['Charcoal Stick', 'HB Pencil', 'Bristle', 'Alcohol Marker']) {
+          const p = { ...preset(name), dynamics: {} };
+          gpu.width = layer.width = 1024;
+          gpu.height = layer.height = 640;
+          const renderer = GpuBrushStrokeRenderer.tryCreate(
+            gpu,
+            p,
+            512,
+            '#302a22',
+            'brush',
+            layer,
+            0.8,
+          );
+          if (!renderer) throw new Error(`${name}: no endpoint renderer`);
+          const points = Array.from({ length: 33 }, (_, i) => ({
+            ...dabs(128, 128)[0],
+            x: 240 + i * 16,
+            y: 270 + i * 3,
+            time: i * 16,
+          }));
+          renderer.paint(points, false);
+          const before = canvas(1024, 640);
+          before.getContext('2d').drawImage(gpu, 0, 0);
+          renderer.paint([{ ...points.at(-1), time: 600 }], true);
+          const after = canvas(1024, 640);
+          after.getContext('2d').drawImage(gpu, 0, 0);
+          const pixels = (image) => image.getContext('2d').getImageData(0, 0, 1024, 640).data;
+          const changes = changedChannels(pixels(before), pixels(after));
+          if (changes) throw new Error(`${name}: release added an endpoint stamp (${changes})`);
+          renderer.dispose();
+          const row = document.createElement('div');
+          row.className = 'row';
+          row.append(`${name} ending`, after);
+          document.querySelector('#comparisons').append(row);
+          const tapRenderer = GpuBrushStrokeRenderer.tryCreate(
+            gpu,
+            p,
+            512,
+            '#302a22',
+            'brush',
+            layer,
+            0.8,
+          );
+          if (!tapRenderer) throw new Error(`${name}: no tap renderer`);
+          tapRenderer.paint([points[0]], false);
+          const tap = canvas(1024, 640);
+          tap.getContext('2d').drawImage(gpu, 0, 0);
+          tapRenderer.paint([{ ...points[0], pressure: 0, time: 16 }], true);
+          const releasedTap = canvas(1024, 640);
+          releasedTap.getContext('2d').drawImage(gpu, 0, 0);
+          const tapPixels = pixels(tap);
+          if (!tapPixels.some((value, index) => index % 4 === 3 && value))
+            throw new Error(`${name}: empty tap`);
+          if (changedChannels(tapPixels, pixels(releasedTap)))
+            throw new Error(`${name}: zero-pressure release changed the tap`);
+          tapRenderer.dispose();
+          endings.push({ name, releaseChanges: changes, tapReleaseChanges: 0 });
+        }
+        // Crossing an earlier part of one uninterrupted stroke must deposit more pigment.
+        const crossingChecks = [];
+        const crossingPoints = [];
+        const anchors = [
+          [100, 100],
+          [700, 700],
+          [700, 100],
+          [100, 700],
+        ];
+        let crossingTime = 16;
+        for (let segment = 0; segment < 3; segment++) {
+          const a = anchors[segment],
+            b = anchors[segment + 1];
+          for (let i = 0; i <= 80; i++)
+            crossingPoints.push({
+              ...dabs(128, 128)[0],
+              pressure: 1,
+              x: a[0] + ((b[0] - a[0]) * i) / 80,
+              y: a[1] + ((b[1] - a[1]) * i) / 80,
+              time: (crossingTime += 16),
+            });
+        }
+        for (const name of [
+          'Charcoal Stick',
+          'HB Pencil',
+          'Alcohol Marker',
+          'Technical Pen',
+          'Soft Air',
+          'Grain Noise',
+          'Bristle',
+        ]) {
+          const p = { ...preset(name), dynamics: {}, flow: 0.16 };
+          const random = Math.random;
+          try {
+            Math.random = () => 0.37;
+            const first = render(
+              GpuBrushStrokeRenderer,
+              p,
+              320,
+              crossingPoints.slice(0, 81),
+              800,
+              800,
+            );
+            const all = render(GpuBrushStrokeRenderer, p, 320, crossingPoints, 800, 800);
+            const batched = render(
+              GpuBrushStrokeRenderer,
+              p,
+              320,
+              crossingPoints,
+              800,
+              800,
+              undefined,
+              'brush',
+              7,
+            );
+            const single = render(
+              GpuBrushStrokeRenderer,
+              p,
+              320,
+              crossingPoints,
+              800,
+              800,
+              undefined,
+              'brush',
+              1,
+            );
+            let before = 0,
+              after = 0;
+            for (let y = 394; y <= 406; y++)
+              for (let x = 394; x <= 406; x++) {
+                const index = (y * 800 + x) * 4 + 3;
+                before += first.pixels[index];
+                after += all.pixels[index];
+              }
+            if (after <= before * 1.2)
+              throw new Error(
+                `${name}: single-stroke crossing did not build pigment (${before / 169} -> ${after / 169})`,
+              );
+            const batchChanges =
+              changedChannels(all.pixels, batched.pixels) +
+              changedChannels(all.pixels, single.pixels);
+            if (batchChanges) throw new Error(`${name}: crossing depends on frame batches`);
+            crossingChecks.push({ name, before: before / 169, after: after / 169, batchChanges });
+            const row = document.createElement('div');
+            row.className = 'row';
+            row.append(`${name} crossing`, all.output);
+            document.querySelector('#comparisons').append(row);
+          } finally {
+            Math.random = random;
+          }
+        }
+        const defaultCrossings = [];
+        for (const name of ['Charcoal Stick', 'HB Pencil']) {
+          const points = crossingPoints.map((point) => ({ ...point, pressure: 0.5 }));
+          const first = render(
+            GpuBrushStrokeRenderer,
+            preset(name),
+            200,
+            points.slice(0, 81),
+            800,
+            800,
+          );
+          const all = render(GpuBrushStrokeRenderer, preset(name), 200, points, 800, 800);
+          let before = 0,
+            after = 0;
+          for (let y = 394; y <= 406; y++)
+            for (let x = 394; x <= 406; x++) {
+              const index = (y * 800 + x) * 4 + 3;
+              before += first.pixels[index];
+              after += all.pixels[index];
+            }
+          if (after <= before + 169 * 5)
+            throw new Error(`${name}: default preset crossing did not build pigment`);
+          defaultCrossings.push({ name, before: before / 169, after: after / 169 });
+        }
+        // Flat/anisotropic tips must sweep the same silhouette at sparse and dense spacing.
+        const shapeContinuity = [];
+        for (const name of [
+          'Charcoal Stick',
+          'Conté',
+          'Alcohol Marker',
+          'Chisel Marker',
+          'HB Pencil',
+        ]) {
+          const p = { ...preset(name), dynamics: {} };
+          const diagonal = (count) =>
+            Array.from({ length: count + 1 }, (_, i) => ({
+              ...dabs(128, 128)[0],
+              x: 130 + (570 * i) / count,
+              y: 100 + (550 * i) / count,
+              time: 16 + (1600 * i) / count,
+            }));
+          const dense = render(GpuBrushStrokeRenderer, p, 200, diagonal(200), 960, 800);
+          const sparse = render(GpuBrushStrokeRenderer, p, 200, diagonal(16), 960, 800);
+          let different = 0,
+            covered = 0;
+          for (let i = 3; i < dense.pixels.length; i += 4) {
+            const a = dense.pixels[i] >= 12,
+              b = sparse.pixels[i] >= 12;
+            if (a || b) covered++;
+            if (a !== b) different++;
+          }
+          const silhouetteDelta = different / Math.max(1, covered);
+          // Sparse integration may differ at faint, feathered ends by a pixel.
+          if (silhouetteDelta > 0.01)
+            throw new Error(`${name}: stepped sample-dependent silhouette ${silhouetteDelta}`);
+          shapeContinuity.push({ name, silhouetteDelta });
+          const row = document.createElement('div');
+          row.className = 'row';
+          row.append(`${name} diagonal`, sparse.output);
+          document.querySelector('#comparisons').append(row);
+        }
+        const curved = Array.from({ length: 180 }, (_, i) => ({
+          ...dabs(128, 128)[0],
+          x: 480 + 250 * Math.cos((i / 179) * Math.PI * 2.1),
+          y: 480 + 230 * Math.sin((i / 179) * Math.PI * 2.1),
+          time: 16 + i * 16,
+        }));
+        for (const name of [
+          'Charcoal Stick',
+          'HB Pencil',
+          'Bristle',
+          'Grain Noise',
+          'Acrylic Textured',
+        ]) {
+          const result = render(GpuBrushStrokeRenderer, preset(name), 200, curved, 960, 960);
+          const row = document.createElement('div');
+          row.className = 'row';
+          row.append(`${name} curved`, result.output);
+          document.querySelector('#comparisons').append(row);
+        }
+        // Wet and watercolor output must survive a physical dry pass unchanged.
+        const wetIsolation = [];
+        for (const source of DEFAULT_BRUSH_PRESETS.filter(
+          (p) => p.wet || p.category === 'Watercolor',
+        )) {
+          const random = Math.random;
+          try {
+            Math.random = () => 0.37;
+            const before = render(
+              GpuBrushStrokeRenderer,
+              preset(source.name),
+              48,
+              dabs(256, 128),
+              256,
+              128,
+              undefined,
+              'brush',
+              7,
+              true,
+            );
+            render(GpuBrushStrokeRenderer, preset('Technical Pen'), 100, dabs(256, 128), 256, 128);
+            const after = render(
+              GpuBrushStrokeRenderer,
+              preset(source.name),
+              48,
+              dabs(256, 128),
+              256,
+              128,
+              undefined,
+              'brush',
+              7,
+              true,
+            );
+            const changed = changedChannels(before.pixels, after.pixels);
+            if (before.physical || after.physical || !after.nonzero || changed)
+              throw new Error(`${source.name}: wet routing or shared blend-state regression`);
+            wetIsolation.push({ name: source.name, changed });
+          } finally {
+            Math.random = random;
+          }
+        }
+        // Interleave the old wet/eraser pass and cached physical dry pass on one context.
+        for (const [name, mode] of [
+          ['Oil Flat', 'brush'],
+          ['HB Pencil', 'brush'],
+          ['HB Pencil', 'eraser'],
+          ['Bristle', 'brush'],
+        ])
+          render(
+            GpuBrushStrokeRenderer,
+            preset(name),
+            48,
+            dabs(256, 128),
+            256,
+            128,
+            undefined,
+            mode,
+          );
+        const timings = [];
+        if (params.has('bench'))
+          for (const size of [128, 512, 1024, 2048]) {
+            const points = Array.from({ length: 25 }, (_, i) => ({
+              x: 160 + i * 64,
+              y: 1024 + Math.sin(i * 0.08) * 32,
+              pressure: 0.75,
+              tiltX: 0,
+              tiltY: 0,
+              twist: 0,
+              altitude: Math.PI / 2,
+              azimuth: 0,
+              time: i * 16,
+            }));
+            const p = preset('Charcoal Stick');
+            const newTimes = [];
+            for (let i = 0; i < 3; i++) {
+              newTimes.push(render(GpuBrushStrokeRenderer, p, size, points, 2048, 2048).paintMs);
+            }
+            newTimes.sort((a, b) => a - b);
+            timings.push({
+              size,
+              newMs: newTimes[1],
+            });
+          }
+        // Cached dry resources must be rebuilt after a real WebGL context restore.
+        let contextRestored = false;
+        const gl = gpu.getContext('webgl2');
+        const lose = gl.getExtension('WEBGL_lose_context');
+        if (lose) {
+          const lost = new Promise((resolve) =>
+            gpu.addEventListener(
+              'webglcontextlost',
+              (event) => {
+                event.preventDefault();
+                resolve();
+              },
+              { once: true },
+            ),
+          );
+          lose.loseContext();
+          await lost;
+          await new Promise((resolve) => setTimeout(resolve, 100));
+          if (
+            GpuBrushStrokeRenderer.tryCreate(
+              gpu,
+              preset('HB Pencil'),
+              100,
+              '#000000',
+              'brush',
+              layer,
+              1,
+            )
+          )
+            throw new Error('Lost context did not reject GPU setup');
+          const restored = new Promise((resolve) =>
+            gpu.addEventListener('webglcontextrestored', resolve, { once: true }),
+          );
+          lose.restoreContext();
+          await Promise.race([
+            restored,
+            new Promise((_, reject) =>
+              setTimeout(() => reject(new Error('Context restore timed out')), 5000),
+            ),
+          ]);
+          const repaired = render(GpuBrushStrokeRenderer, preset('HB Pencil'), 100, dabs(512, 144));
+          if (!repaired.nonzero) throw new Error('Cached resources failed after restore');
+          contextRestored = true;
+        }
+        window.dryResult = {
+          ok: !errors.length,
+          errors,
+          checks,
+          pressure: { low: low.total, high: high.total },
+          grainVariation,
+          endings,
+          selectionLeaks: leaked,
+          timings,
+          device: high.device,
+          densityDelta,
+          turning: { minAlpha: turnMin, maxAlpha: turnMax, batchChanges: turnBatchChanges },
+          crossingChecks,
+          defaultCrossings,
+          shapeContinuity,
+          wetIsolation,
+          contextRestored,
+        };
+      } catch (e) {
+        window.dryResult = { ok: false, error: String(e), errors };
+      }
+      document.querySelector('#result').textContent = JSON.stringify(window.dryResult, null, 2);
+    </script>
+  </body>
+</html>

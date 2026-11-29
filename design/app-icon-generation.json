@@ -1,0 +1,8 @@
+{
+  "provider": "openai",
+  "model": "gpt-image-2.5-sunburst",
+  "quality": "medium",
+  "size": "1024x1024",
+  "n": 1,
+  "prompt": "A polished Android app launcher icon for 'AI Sketch', a drawing app with AI image generation. Full-bleed square artwork, the background fills the entire canvas edge to edge: deep warm charcoal #272822 with a very subtle radial glow toward the center. One bold centered emblem: a sleek stylus pen nib, tilted diagonally from upper right to lower left, drawing a single thick, glossy, flowing paint stroke that sweeps in a confident S-curve; the stroke is a luminous gradient through Monokai colors (hot pink #f92672 to orange #fd971f to yellow #e6db74 to lime green #a6e22e to cyan #66d9ef), with soft glow. One crisp four-pointed sparkle star in off-white #f8f8f2 near the stroke's tip suggests AI. Modern, clean, vector-like with gentle depth and highlights, high contrast, instantly readable at small size. Keep the whole emblem inside the central 60 percent of the canvas with generous empty margin all around (it will be cropped to a circle). No text, letters, words, border, frame, rounded-square plate, or drop shadow on the canvas edge."
+}

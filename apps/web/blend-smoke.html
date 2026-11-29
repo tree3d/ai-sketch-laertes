@@ -1,0 +1,125 @@
+<!doctype html>
+<html>
+  <body>
+    <pre id="result">running</pre>
+    <script type="module">
+      import { BLEND_MODES } from '@ai-sketch/shared/blend-modes';
+      import { blendColor } from '/src/blendReference.ts';
+      import { compositeLayer, blendBackend } from '/src/blendComposite.ts';
+      import { newDocument, newLayer, flatten, snapshot, restore } from '/src/document.ts';
+      window.addEventListener(
+        'error',
+        (event) => (document.getElementById('result').textContent = `error: ${event.message}`),
+      );
+      window.addEventListener(
+        'unhandledrejection',
+        (event) => (document.getElementById('result').textContent = `rejection: ${event.reason}`),
+      );
+
+      function canvas(data) {
+        const c = document.createElement('canvas');
+        c.width = c.height = 2;
+        c.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(data), 2, 2), 0, 0);
+        return c;
+      }
+      const below = [47, 112, 203, 255, 214, 55, 96, 255, 90, 175, 33, 255, 170, 130, 205, 255];
+      const above = [227, 81, 39, 180, 37, 210, 174, 120, 220, 210, 15, 210, 22, 38, 236, 90];
+      const source = canvas(above);
+      const errors = [];
+      for (const definition of BLEND_MODES.filter((item) => item.mode !== 'passThrough')) {
+        const target = canvas(below);
+        compositeLayer(target.getContext('2d'), source, definition.mode, 0.72, {
+          x: 0,
+          y: 0,
+          width: 2,
+          height: 2,
+        });
+        const got = target.getContext('2d').getImageData(0, 0, 2, 2).data;
+        for (let i = 0; i < 16; i += 4) {
+          const cb = [below[i] / 255, below[i + 1] / 255, below[i + 2] / 255];
+          const cs = [above[i] / 255, above[i + 1] / 255, above[i + 2] / 255];
+          const a = (above[i + 3] / 255) * 0.72;
+          const blended = blendColor(definition.mode, cb, cs);
+          for (let c = 0; c < 3; c++) {
+            const expected = Math.round(255 * ((1 - a) * cb[c] + a * blended[c]));
+            if (Math.abs(expected - got[i + c]) > 5)
+              errors.push(
+                `${definition.mode} pixel ${i / 4} channel ${c}: ${got[i + c]} vs ${expected}`,
+              );
+          }
+        }
+      }
+      const partial = canvas(below);
+      const full = canvas(below);
+      compositeLayer(partial.getContext('2d'), source, 'linearLight', 0.72, {
+        x: 1,
+        y: 0,
+        width: 1,
+        height: 2,
+      });
+      compositeLayer(full.getContext('2d'), source, 'linearLight', 0.72, {
+        x: 0,
+        y: 0,
+        width: 2,
+        height: 2,
+      });
+      const partialPixels = partial.getContext('2d').getImageData(0, 0, 2, 2).data;
+      const fullPixels = full.getContext('2d').getImageData(0, 0, 2, 2).data;
+      for (let i = 0; i < 16; i++) {
+        const expected = Math.floor(i / 4) % 2 === 1 ? fullPixels[i] : below[i];
+        if (partialPixels[i] !== expected) errors.push(`dirty redraw differs at ${i}`);
+      }
+      const wideBase = document.createElement('canvas');
+      wideBase.width = 300;
+      wideBase.height = 2;
+      const wideSource = document.createElement('canvas');
+      wideSource.width = 300;
+      wideSource.height = 2;
+      wideBase.getContext('2d').fillStyle = '#506fa0';
+      wideBase.getContext('2d').fillRect(0, 0, 300, 2);
+      wideSource.getContext('2d').fillStyle = '#d09a47';
+      wideSource.getContext('2d').fillRect(0, 0, 300, 2);
+      compositeLayer(wideBase.getContext('2d'), wideSource, 'linearLight', 0.72, {
+        x: 0,
+        y: 0,
+        width: 300,
+        height: 2,
+      });
+      const widePixels = wideBase.getContext('2d').getImageData(0, 0, 300, 2).data;
+      for (let c = 0; c < 4; c++)
+        if (widePixels[255 * 4 + c] !== widePixels[256 * 4 + c])
+          errors.push(`tile seam at channel ${c}`);
+      const doc = newDocument(2, 2);
+      doc.layers[0].canvas
+        .getContext('2d')
+        .putImageData(new ImageData(new Uint8ClampedArray(below), 2, 2), 0, 0);
+      const top = newLayer(2, 2, 'Top');
+      top.blendMode = 'linearLight';
+      top.canvas.getContext('2d').drawImage(source, 0, 0);
+      doc.layers.push(top);
+      const flattened = flatten(doc).getContext('2d').getImageData(0, 0, 2, 2).data;
+      const saved = await snapshot(doc);
+      const restored = await restore(saved);
+      const oldSaved = structuredClone(saved);
+      delete oldSaved.layers[1].blendMode;
+      if ((await restore(oldSaved)).layers[1].blendMode !== 'normal')
+        errors.push('old document migration failed');
+      const reopened = flatten(restored).getContext('2d').getImageData(0, 0, 2, 2).data;
+      if (
+        saved.layers[1].blendMode !== 'linearLight' ||
+        restored.layers[1].blendMode !== 'linearLight'
+      )
+        errors.push('blend mode persistence failed');
+      if (blendBackend() !== 'gpu') errors.push(`custom mode used ${blendBackend()} renderer`);
+      for (let i = 0; i < 16; i++)
+        if (flattened[i] !== reopened[i]) errors.push(`export and reopened differ at ${i}`);
+      document.getElementById('result').textContent = JSON.stringify({
+        passed: errors.length === 0,
+        checked: 26,
+        backend: blendBackend(),
+        webgl2: !!document.createElement('canvas').getContext('webgl2'),
+        errors: errors.slice(0, 25),
+      });
+    </script>
+  </body>
+</html>

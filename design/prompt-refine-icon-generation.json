@@ -1,0 +1,9 @@
+{
+  "provider": "openai",
+  "model": "gpt-image-2.5-sunburst",
+  "quality": "medium",
+  "size": "1024x1024",
+  "n": 1,
+  "prompt": "Create ONE prompt-refine icon matching the attached approved sketch-app icon sheet exactly in visual language: elegant flat off-white #f8f8f2 outline glyph, thin uniform strokes, rounded ends and joins, generous negative space. Three horizontal rounded text lines of decreasing length stacked on the left, with a small slim pencil drawn diagonally over the end of the bottom line, its tip touching the line, and one small four-pointed sparkle star above the pencil. No text, letters, badge, logo, shadow, gradients, decorations, or extra icons. Center a single glyph fitting a 600 by 600 pixel box on a pure solid black #000000 1024 by 1024 background. Keep ample empty margin around it. This is an extension to the reference artwork, not a screenshot. Crisp monochrome outline suitable for slicing into a toolbar mask.",
+  "styleReference": "icon-sheet-v5.png"
+}
