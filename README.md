@@ -73,14 +73,27 @@ Browser storage belongs to the origin. Switching from `http` to `https`, or from
 
 ## AI features
 
-Generation goes through a separate **image gateway** service, which is not part of this repository. It provides:
+Generation goes through a separate image gateway, [**laertes-server-redux**](https://github.com/tree3d/laertes-server-redux). It provides:
 
 - OpenAI and BFL access;
 - a local ComfyUI queue;
 - an LLM lane on a local Ollama Docker container, which it starts and stops;
 - the app mailbox.
 
-AI Sketch's server calls the gateway over HTTP, at `http://127.0.0.1:3780` by default. Provider credentials stay in the gateway and are never sent to the browser.
+Set it up next to AI Sketch:
+
+```sh
+git clone https://github.com/tree3d/laertes-server-redux.git
+cd laertes-server-redux
+npm install
+cp .env.example .env     # add the API keys you need
+npm run build
+npm start                # http://127.0.0.1:3780
+```
+
+Its [README](https://github.com/tree3d/laertes-server-redux#readme) lists what it needs: Node, a running ComfyUI with a few custom node packs, Docker with an Ollama container for prompt assist, and API keys only for the cloud providers you use.
+
+AI Sketch's server calls the gateway over HTTP, at `http://127.0.0.1:3780` by default, which is where the gateway listens. Provider credentials stay in the gateway and are never sent to the browser.
 
 Without a gateway, the drawing app works fully and the AI panels show an error.
 
